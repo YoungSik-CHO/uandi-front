@@ -18,6 +18,7 @@ import {
 } from "react-native";
 import { Calendar, LocaleConfig } from "react-native-calendars";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Swipeable, GestureHandlerRootView } from "react-native-gesture-handler";
 import { supabase } from "../lib/supabase";
 
 LocaleConfig.locales["kr"] = {
@@ -106,10 +107,17 @@ export default function BabyDiaryScreen() {
     const formattedData = {};
     if (data) {
       data.forEach((row) => {
+        // DB의 mood(1~4)를 화면용 값(happy...)으로 변환
+        let moodValue = null;
+        if (row.mood === 1) moodValue = "happy";
+        else if (row.mood === 2) moodValue = "touched";
+        else if (row.mood === 3) moodValue = "hard";
+        else if (row.mood === 4) moodValue = "sleepy";
+
         formattedData[row.date] = {
           content: row.content,
           image_url: row.image_url,
-          mood: row.mood,
+          mood: moodValue,
         };
       });
     }
@@ -133,6 +141,11 @@ export default function BabyDiaryScreen() {
       .order("id", { ascending: true });
     if (error) console.error("투두 불러오기 실패:", error);
     else setTodos(data || []);
+  };
+
+  const onDayPress = (day) => {
+    setSelectedDate(day.dateString);
+    fetchTodos(day.dateString);
   };
 
   const openCopyModal = async () => {
@@ -168,11 +181,6 @@ export default function BabyDiaryScreen() {
     else setSelectedCopyTodos(prev => [...prev, id]);
   };
 
-  const onDayPress = (day) => {
-    setSelectedDate(day.dateString);
-    fetchTodos(day.dateString);
-  };
-
   const openModal = (dateStr) => {
     const date = dateStr || selectedDate;
     const data = diaryData[date];
@@ -180,6 +188,19 @@ export default function BabyDiaryScreen() {
     setSelectedImage(data ? data.image_url : null);
     setSelectedMood(data ? data.mood : null);
     setModalVisible(true);
+  };
+
+  const deleteImage = () => {
+    setSelectedImage(null);
+  };
+
+  const renderRightActions = (progress, dragX) => {
+    return (
+      <TouchableOpacity style={styles.deleteAction} onPress={deleteImage}>
+        <Ionicons name="trash-outline" size={30} color="#fff" />
+        <Text style={styles.deleteActionText}>삭제</Text>
+      </TouchableOpacity>
+    );
   };
 
   const pickImage = async () => {
@@ -215,10 +236,25 @@ export default function BabyDiaryScreen() {
     if (!selectedDate) return;
     setUploading(true);
     let imageUrl = selectedImage;
-    if (selectedImage && !selectedImage.startsWith('http')) imageUrl = await uploadImage(selectedImage);
+    if (selectedImage && !selectedImage.startsWith('http')) {
+      imageUrl = await uploadImage(selectedImage);
+    } else if (!selectedImage) {
+      // 이미지가 삭제된 경우
+      imageUrl = null; 
+    }
+    
+    // UI 업데이트용 (문자열)
     const newData = { ...diaryData, [selectedDate]: { content: text, image_url: imageUrl, mood: selectedMood } };
     setDiaryData(newData);
-    const { error } = await supabase.from('baby_diary').upsert([{ date: selectedDate, content: text, image_url: imageUrl, mood: selectedMood }], { onConflict: 'date' });
+
+    // DB 저장용 (숫자)
+    let moodInt = null;
+    if (selectedMood === "happy") moodInt = 1;
+    else if (selectedMood === "touched") moodInt = 2;
+    else if (selectedMood === "hard") moodInt = 3;
+    else if (selectedMood === "sleepy") moodInt = 4;
+
+    const { error } = await supabase.from('baby_diary').upsert([{ date: selectedDate, content: text, image_url: imageUrl, mood: moodInt }], { onConflict: 'date' });
     setUploading(false);
     setModalVisible(false);
     if (error) Alert.alert("저장 실패", error.message);
@@ -298,7 +334,7 @@ export default function BabyDiaryScreen() {
         <Text style={styles.headerTitle}>👶 이찬이 육아일기</Text>
       </View>
       <View style={styles.calendarWrapper}>
-        <Calendar current={selectedDate} onDayPress={onDayPress} enableSwipeMonths={true} markingType={'multi-dot'} markedDates={getMarkedDates()} theme={{ todayTextColor: "#FF6B6B", arrowColor: "#FF6B6B", textDayFontWeight: "bold" }} />
+        <Calendar current={selectedDate} onDayPress={onDayPress} enableSwipeMonths={true} markingType={'multi-dot'} markedDates={getMarkedDates()} monthFormat={"yyyy년 MM월"} theme={{ todayTextColor: "#FF6B6B", arrowColor: "#FF6B6B", textDayFontWeight: "bold" }} />
       </View>
       <View style={styles.todoContainer}>
         <Text style={styles.todoHeaderTitle}>{parseInt(selectedDate.split("-")[1])}월 {parseInt(selectedDate.split("-")[2])}일 할 일</Text>
@@ -330,27 +366,31 @@ export default function BabyDiaryScreen() {
         </View>
       </Modal>
       <Modal animationType="slide" transparent={true} visible={modalVisible} onRequestClose={() => setModalVisible(false)}>
-        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.modalContent}>
-          <View style={styles.modalHeader}><Text style={styles.modalTitle}>{selectedDate} 작성</Text><TouchableOpacity onPress={() => setModalVisible(false)}><Ionicons name="close" size={24} color="#333" /></TouchableOpacity></View>
-          <ScrollView contentContainerStyle={{ paddingBottom: 20 }}>
-            <Text style={styles.sectionTitle}>오늘의 기분</Text>
-            <View style={styles.moodContainer}>
-              {MOODS.map((m) => (
-                <TouchableOpacity key={m.value} style={[styles.moodItem, selectedMood === m.value && styles.moodItemSelected]} onPress={() => setSelectedMood(m.value)}>
-                  <Ionicons name={m.icon} size={28} color={selectedMood === m.value ? "#FF6B6B" : "#888"} style={{ marginBottom: 5 }} />
-                  <Text style={[styles.moodLabel, selectedMood === m.value && styles.moodLabelSelected]}>{m.label}</Text>
+        <GestureHandlerRootView style={{ flex: 1 }}>
+          <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.modalContent}>
+            <View style={styles.modalHeader}><Text style={styles.modalTitle}>{selectedDate} 작성</Text><TouchableOpacity onPress={() => setModalVisible(false)}><Ionicons name="close" size={24} color="#333" /></TouchableOpacity></View>
+            <ScrollView contentContainerStyle={{ paddingBottom: 20 }}>
+              <Text style={styles.sectionTitle}>오늘의 기분</Text>
+              <View style={styles.moodContainer}>
+                {MOODS.map((m) => (
+                  <TouchableOpacity key={m.value} style={[styles.moodItem, selectedMood === m.value && styles.moodItemSelected]} onPress={() => setSelectedMood(m.value)}>
+                    <Ionicons name={m.icon} size={28} color={selectedMood === m.value ? "#FF6B6B" : "#888"} style={{ marginBottom: 5 }} />
+                    <Text style={[styles.moodLabel, selectedMood === m.value && styles.moodLabelSelected]}>{m.label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <Text style={styles.sectionTitle}>사진</Text>
+              <Swipeable renderRightActions={selectedImage ? renderRightActions : null}>
+                <TouchableOpacity style={styles.imagePicker} onPress={pickImage} activeOpacity={0.9}>
+                  {selectedImage ? <Image source={{ uri: selectedImage }} style={styles.pickedImage} /> : <View style={styles.imagePlaceholder}><Ionicons name="camera" size={30} color="#ccc" /><Text style={styles.imagePlaceholderText}>사진 추가</Text></View>}
                 </TouchableOpacity>
-              ))}
-            </View>
-            <Text style={styles.sectionTitle}>사진</Text>
-            <TouchableOpacity style={styles.imagePicker} onPress={pickImage}>
-              {selectedImage ? <Image source={{ uri: selectedImage }} style={styles.pickedImage} /> : <View style={styles.imagePlaceholder}><Ionicons name="camera" size={30} color="#ccc" /><Text style={styles.imagePlaceholderText}>사진 추가</Text></View>}
-            </TouchableOpacity>
-            <Text style={styles.sectionTitle}>내용</Text>
-            <TextInput style={styles.textInput} placeholder="오늘 어떤 일이 있었나요?" multiline value={text} onChangeText={setText} />
-            <TouchableOpacity style={styles.saveButton} onPress={saveDiary} disabled={uploading}>{uploading ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveButtonText}>저장하기</Text>}</TouchableOpacity>
-          </ScrollView>
-        </KeyboardAvoidingView>
+              </Swipeable>
+              <Text style={styles.sectionTitle}>내용</Text>
+              <TextInput style={styles.textInput} placeholder="오늘 어떤 일이 있었나요?" multiline value={text} onChangeText={setText} />
+              <TouchableOpacity style={styles.saveButton} onPress={saveDiary} disabled={uploading}>{uploading ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveButtonText}>저장하기</Text>}</TouchableOpacity>
+            </ScrollView>
+          </KeyboardAvoidingView>
+        </GestureHandlerRootView>
       </Modal>
     </View>
   );
@@ -396,9 +436,11 @@ const styles = StyleSheet.create({
   moodLabelSelected: { color: "#FF6B6B", fontWeight: "bold" },
   imagePicker: { alignItems: "center", marginBottom: 20 },
   pickedImage: { width: "100%", height: 200, borderRadius: 10 },
-  imagePlaceholder: { width: "100%", height: 150, backgroundColor: "#f9f9f9", borderRadius: 10, justifyContent: "center", alignItems: "center", borderWidth: 1, borderColor: "#eee", borderStyle: "dashed" },
+  imagePlaceholder: { width: "100%", height: 150, backgroundColor: "#f9f9f9", borderRadius: 10, justifyContent: "center", alignItems: 'center', borderWidth: 1, borderColor: "#eee", borderStyle: "dashed" },
   imagePlaceholderText: { color: "#999", marginTop: 5 },
   textInput: { backgroundColor: "#F9F9F9", borderRadius: 10, padding: 15, fontSize: 16, textAlignVertical: "top", height: 200, marginBottom: 20 },
   saveButton: { backgroundColor: "#FF6B6B", padding: 15, borderRadius: 10, alignItems: "center" },
   saveButtonText: { color: "#fff", fontWeight: "bold", fontSize: 18 },
+  deleteAction: { backgroundColor: '#ff4444', justifyContent: 'center', alignItems: 'center', width: 80, height: 200, marginBottom: 20, borderRadius: 10 },
+  deleteActionText: { color: '#fff', fontWeight: 'bold', marginTop: 5 },
 });
